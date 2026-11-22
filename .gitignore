@@ -39,3 +39,16 @@ DETAY_MODU.md
 *_TEK_KURULUM.ps1
 *.XLS*
 *.MAC
+
+# Local ETA Control development and guarded-deployment artefacts
+/.local_pre_pull_backup/
+/local_development_artifacts_*/
+/apply_cmaa_*.py
+/apply_eta_mail_*.py
+/apply_pcaa_*.py
+/build_cmaa_*.py
+/build_eta_mail_*.py
+/build_pcaa_*.py
+/test_cmaa_*_isolated_*.py
+/test_eta_mail_*_parity_*.py
+/validate_pcaa_*_scope_*.py
