@@ -187,3 +187,8 @@ Testler sentetiktir; gerçek terminale bağlanmaz. Paket yokluğu, dosya yolu ih
 - `.gitignore` ve `scripts/yayin_denetimi.py` ilk koruma katmanlarıdır. Yayın sorumlusu gerektiğinde kurum içinde tutulan özel sözcük listesiyle ek denetim çalıştırır.
 - Yeni bir dağıtım hazırlarken yalnız Git ile izlenen kaynakları kullanın. Yerel klasörün tamamını paketlemeyin.
 - Hata bildirimine gerçek kayıt, kişi adı veya ekran dökümü eklemeyin. [Güvenlik bildirimi](SECURITY.md).
+
+
+### Zscaler/ZIP kurulumları için kurum içi public source
+
+Git bulunmayan veya codeload erişimi engellenen PClerde ortak kod, GitHub main commitinden üretilen `EtaControl_PublicSource.zip` ve SHA-256 doğrulamalı `public-source.json` ile kurum içi `Eta Control` klasöründen güncellenir. Kurum ZIPi ayrı kalır.

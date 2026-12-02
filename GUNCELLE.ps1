@@ -1,4 +1,4 @@
-param([switch]$NoStart, [switch]$CheckOnly, [string]$Ref = 'main')
+﻿param([switch]$NoStart, [switch]$CheckOnly, [string]$Ref = 'main')
 $ErrorActionPreference = 'Stop'
 $etaRoot = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\')
 if ($Ref -ne 'main' -and $Ref -notmatch '^[a-fA-F0-9]{40}$') { throw 'Surum main veya 40 karakterlik commit kimligi olmali.' }
@@ -52,75 +52,72 @@ function Stop-EtaSafely {
     if ($LASTEXITCODE -ne 0) { throw 'Uygulama guvenle durdurulamadi.' }
 }
 
-function Update-EtaPublicSource {
-    $git = Get-Command git.exe -ErrorAction SilentlyContinue
-    if ($git -and (Test-Path -LiteralPath (Join-Path $etaRoot '.git'))) {
-        $changes = & $git.Source -C $etaRoot status --porcelain --untracked-files=no
-        if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Izlenen kodda yerel degisiklik var; otomatik guncelleme durduruldu.' }
-        if ($CheckOnly) { return 'GIT' }
-        if ($Ref -eq 'main') {
-            & $git.Source -C $etaRoot pull --ff-only origin main
-        } else {
-            & $git.Source -C $etaRoot fetch origin $Ref
-            if ($LASTEXITCODE -eq 0) { & $git.Source -C $etaRoot checkout --detach $Ref }
-        }
-        if ($LASTEXITCODE -ne 0) { throw 'Git guncellemesi tamamlanmadi.' }
-        return 'GIT'
-    }
-
-    if ($CheckOnly) { return 'ZIP_MODE' }
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $local = Join-Path $etaRoot '.yerel'
-    New-Item -ItemType Directory -Path $local -Force | Out-Null
-    $download = Join-Path $local ('kaynak-' + [Guid]::NewGuid().ToString('N') + '.zip')
-    $url = 'https://codeload.github.com/neyzenburak/EtaControl/zip/' + $Ref
-    Invoke-WebRequest -Uri $url -OutFile $download -UseBasicParsing
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $archive = [IO.Compression.ZipFile]::OpenRead($download)
-    $backupRoot = Join-Path $etaRoot ('data\guncelleme_yedekleri\public_' + [Guid]::NewGuid().ToString('N'))
-    try {
-        $files = @()
-        foreach ($entry in $archive.Entries) {
-            if ($entry.FullName.EndsWith('/')) { continue }
-            $parts = $entry.FullName.Split('/')
-            if ($parts.Length -lt 2) { throw 'Gecersiz kaynak paketi.' }
-            $relative = [string]::Join('/', $parts[1..($parts.Length - 1)])
-            if ($relative -match '(^|/)(\.\.|data|\.yerel|\.venv|node_modules|\.git)(/|$)' -or $relative -match ':|\\' -or $relative -match '\.(zip|sqlite3?|db|xls[xm]?|mac)$') { throw 'Kaynak paketinde yasakli yol var.' }
-            if ($relative.StartsWith('kurum/') -and $relative -notin @('kurum/README.md', 'kurum/.gitkeep')) { throw 'Kaynak paketi kurum dosyalarini degistiremez.' }
-            if ((($entry.ExternalAttributes -shr 16) -band 61440) -eq 40960) { throw 'Kaynak paketi sembolik baglanti iceremez.' }
-            $destination = [IO.Path]::GetFullPath((Join-Path $etaRoot $relative))
-            if (-not $destination.StartsWith($etaRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Kaynak yolu uygulama disina cikiyor.' }
-            $files += @{ Entry=$entry; Relative=$relative; Destination=$destination }
-        }
-        foreach ($file in $files) {
-            if (Test-Path -LiteralPath $file.Destination) {
-                $backup = Join-Path $backupRoot $file.Relative
-                New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($backup)) -Force | Out-Null
-                Copy-Item -LiteralPath $file.Destination -Destination $backup
-            }
-            New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($file.Destination)) -Force | Out-Null
-            $input = $file.Entry.Open()
-            try {
-                $output = [IO.File]::Create($file.Destination)
-                try { $input.CopyTo($output) } finally { $output.Dispose() }
-            } finally { $input.Dispose() }
-        }
-    } finally {
-        $archive.Dispose()
-        Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
-    }
-    Write-Host ('PUBLIC_CODE_BACKUP=' + $backupRoot)
-    return 'ZIP_MODE'
+function Get-EtaValidatedPublicRelease {
+$releaseFile = Find-EtaReleaseSource
+$publicFile = Join-Path $releaseFile.Directory.FullName 'public-source.json'
+if (-not (Test-Path -LiteralPath $publicFile)) { throw 'public-source.json bulunamadi.' }
+$public = Get-Content -LiteralPath $publicFile -Raw -Encoding UTF8 | ConvertFrom-Json
+if (-not ($public.commit -is [string]) -or $public.commit -notmatch '^[a-fA-F0-9]{40}$') { throw 'public-source.json commit alani gecersiz.' }
+if ($public.package -ne 'EtaControl_PublicSource.zip') { throw 'public-source.json package adi beklenen deger degil.' }
+if (-not ($public.sha256 -is [string]) -or $public.sha256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'public-source.json sha256 alani gecersiz.' }
+if ($Ref -ne 'main' -and $public.commit.ToLowerInvariant() -ne $Ref.ToLowerInvariant()) { throw 'Istenen commit kurum public-source yayiniyla eslesmiyor.' }
+$sourcePackage = Join-Path $releaseFile.Directory.FullName $public.package
+if (-not (Test-Path -LiteralPath $sourcePackage)) { throw 'SharePoint/OneDrive public source paketi bulunamadi.' }
+$expectedSha = $public.sha256.ToLowerInvariant()
+$sourceSha = Get-EtaSha256 $sourcePackage
+if ($sourceSha -ne $expectedSha) { throw ('Public source SHA256 dogrulanamadi. Beklenen=' + $expectedSha + ' Gercek=' + $sourceSha) }
+return @{ Manifest=$public; SourcePackage=$sourcePackage; SourceSha=$sourceSha }
 }
 
+function Update-EtaPublicSource {
+$git = Get-Command git.exe -ErrorAction SilentlyContinue
+if ($git -and (Test-Path -LiteralPath (Join-Path $etaRoot '.git'))) {
+$changes = & $git.Source -C $etaRoot status --porcelain --untracked-files=no
+if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Izlenen kodda yerel degisiklik var; otomatik guncelleme durduruldu.' }
+if ($CheckOnly) { return @{ Mode='GIT'; Commit=$null; SourceSha=$null } }
+if ($Ref -eq 'main') { & $git.Source -C $etaRoot pull --ff-only origin main }
+else { & $git.Source -C $etaRoot fetch origin $Ref; if ($LASTEXITCODE -eq 0) { & $git.Source -C $etaRoot checkout --detach $Ref } }
+if ($LASTEXITCODE -ne 0) { throw 'Git guncellemesi tamamlanmadi.' }
+return @{ Mode='GIT'; Commit=(& $git.Source -C $etaRoot rev-parse HEAD).Trim(); SourceSha=$null }
+}
+$publicRelease = Get-EtaValidatedPublicRelease
+if ($CheckOnly) { return @{ Mode='INSTITUTION_ZIP'; Commit=$publicRelease.Manifest.commit; SourceSha=$publicRelease.SourceSha } }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::OpenRead($publicRelease.SourcePackage)
+$backupRoot = Join-Path $etaRoot ('data\guncelleme_yedekleri\public_' + [Guid]::NewGuid().ToString('N'))
+try {
+$files = @()
+foreach ($entry in $archive.Entries) {
+if ($entry.FullName.EndsWith('/')) { continue }
+$parts = $entry.FullName.Split('/'); if ($parts.Length -lt 2) { throw 'Gecersiz public source paketi.' }
+$relative = [string]::Join('/', $parts[1..($parts.Length - 1)]); if ([string]::IsNullOrWhiteSpace($relative)) { continue }
+if ($relative -match '(^|/)(\.\.|data|\.yerel|\.venv|node_modules|\.git)(/|$)' -or $relative -match ':|\\' -or $relative -match '\.(zip|sqlite3?|db|xls[xm]?|mac)$') { throw 'Public source paketinde yasakli yol var.' }
+if ($relative.StartsWith('kurum/') -and $relative -notin @('kurum/README.md', 'kurum/.gitkeep')) { throw 'Public source paketi kurum dosyalarini degistiremez.' }
+if ((($entry.ExternalAttributes -shr 16) -band 61440) -eq 40960) { throw 'Public source paketi sembolik baglanti iceremez.' }
+$destination = [IO.Path]::GetFullPath((Join-Path $etaRoot $relative))
+if (-not $destination.StartsWith($etaRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Public source yolu uygulama disina cikiyor.' }
+$files += @{ Entry=$entry; Relative=$relative; Destination=$destination }
+}
+foreach ($file in $files) {
+if (Test-Path -LiteralPath $file.Destination) { $backup=Join-Path $backupRoot $file.Relative; New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($backup)) -Force|Out-Null; Copy-Item -LiteralPath $file.Destination -Destination $backup }
+New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($file.Destination)) -Force|Out-Null
+$input=$file.Entry.Open(); try { $output=[IO.File]::Create($file.Destination); try{$input.CopyTo($output)}finally{$output.Dispose()} } finally {$input.Dispose()}
+}
+} finally { $archive.Dispose() }
+Write-Host ('PUBLIC_CODE_BACKUP=' + $backupRoot)
+return @{ Mode='INSTITUTION_ZIP'; Commit=$publicRelease.Manifest.commit; SourceSha=$publicRelease.SourceSha }
+}
 $release = Get-EtaValidatedRelease
 $localPackage = Join-Path $etaRoot 'kurum\EtaControl_KurumPaketi.zip'
 $localSha = if (Test-Path -LiteralPath $localPackage) { Get-EtaSha256 $localPackage } else { '' }
 $packageAction = if ($localSha -eq $release.ExpectedSha) { 'UP_TO_DATE' } else { 'UPDATE_AVAILABLE' }
-$publicMode = Update-EtaPublicSource
+$publicResult = Update-EtaPublicSource
+$publicMode = $publicResult.Mode
 
 Write-Host ('PUBLIC_SOURCE=GitHub/' + $Ref)
 Write-Host ('PUBLIC_MODE=' + $publicMode)
+Write-Host ('PUBLIC_COMMIT=' + $(if ($publicResult.Commit) { $publicResult.Commit } else { 'GIT_CHECK_ONLY' }))
+Write-Host ('PUBLIC_SOURCE_SHA256=' + $(if ($publicResult.SourceSha) { $publicResult.SourceSha } else { 'NOT_APPLICABLE' }))
 Write-Host ('RELEASE_SOURCE=' + $release.File.Directory.FullName)
 Write-Host ('RELEASE_VERSION=' + $release.Manifest.version)
 Write-Host ('EXPECTED_SHA256=' + $release.ExpectedSha)
